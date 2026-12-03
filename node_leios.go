@@ -142,14 +142,33 @@ type leiosCommitteeParamsAdapter struct {
 	ledgerState *ledger.LedgerState
 }
 
-func (a *leiosCommitteeParamsAdapter) LeiosCommitteeParameters(
+// LeiosCommitteeSize returns the committee size of the parameters captured
+// for snapshotEpoch, which seat the committee.
+func (a *leiosCommitteeParamsAdapter) LeiosCommitteeSize(
 	snapshotEpoch uint64,
-) (uint16, *big.Rat, error) {
+) (uint16, error) {
 	pparams, err := a.dijkstraPParams(snapshotEpoch)
 	if err != nil {
-		return 0, nil, err
+		return 0, err
 	}
-	return leiosCommitteeParamsFromPParams(pparams)
+	committeeSize, _, err := leiosCommitteeParamsFromPParams(pparams)
+	return committeeSize, err
+}
+
+// LeiosQuorumThreshold returns the quorum stake threshold of the parameters
+// in force in epoch, which a certificate of that epoch must meet. Parameter
+// rows are stored only when they change, so an epoch past the last stored
+// row, including one the ledger has not reached, resolves to the latest
+// known parameters.
+func (a *leiosCommitteeParamsAdapter) LeiosQuorumThreshold(
+	epoch uint64,
+) (*big.Rat, error) {
+	pparams, err := a.dijkstraPParams(epoch)
+	if err != nil {
+		return nil, err
+	}
+	_, tau, err := leiosCommitteeParamsFromPParams(pparams)
+	return tau, err
 }
 
 func (a *leiosCommitteeParamsAdapter) LeiosVotingParameters(

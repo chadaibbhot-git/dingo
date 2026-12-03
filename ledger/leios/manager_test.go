@@ -50,7 +50,7 @@ import (
 const committeeCoalesceWindow = 500 * time.Millisecond
 
 // gatedParamsProvider holds committee computation open inside
-// LeiosCommitteeParameters, the first provider call
+// LeiosCommitteeSize, the first provider call
 // committeeAndParamsForEpoch makes, so a test can park additional callers
 // behind an in-flight computation deterministically instead of racing them.
 //
@@ -77,11 +77,11 @@ func newGatedParamsProvider() *gatedParamsProvider {
 	}
 }
 
-func (p *gatedParamsProvider) LeiosCommitteeParameters(uint64) (
-	uint16,
-	*big.Rat,
-	error,
-) {
+func (p *gatedParamsProvider) LeiosQuorumThreshold(uint64) (*big.Rat, error) {
+	return big.NewRat(7, 10), nil
+}
+
+func (p *gatedParamsProvider) LeiosCommitteeSize(uint64) (uint16, error) {
 	p.mu.Lock()
 	p.calls++
 	n := p.calls
@@ -98,7 +98,7 @@ func (p *gatedParamsProvider) LeiosCommitteeParameters(uint64) (
 	if n == 1 || blockAll {
 		<-p.release
 	}
-	return 10, big.NewRat(7, 10), nil
+	return 10, nil
 }
 
 func (p *gatedParamsProvider) callCount() int {
@@ -2543,9 +2543,13 @@ type fakeParamsProvider struct {
 	mu            sync.Mutex
 	committeeSize uint16
 	tau           *big.Rat
-	err           error
-	headerPeriod  time.Duration
-	votePeriod    time.Duration
+	// tauByEpoch, when set, models parameter rows stored only on change:
+	// an epoch resolves to the row of the latest epoch at or below it, and
+	// to tau when no such row exists.
+	tauByEpoch   map[uint64]*big.Rat
+	err          error
+	headerPeriod time.Duration
+	votePeriod   time.Duration
 }
 
 func (f *fakeParamsProvider) LeiosVotingParameters(uint64) (
@@ -2582,27 +2586,59 @@ func newBlockingParamsProvider() *blockingParamsProvider {
 	}
 }
 
-func (f *blockingParamsProvider) LeiosCommitteeParameters(uint64) (
-	uint16,
+func (f *blockingParamsProvider) LeiosCommitteeSize(uint64) (uint16, error) {
+	f.once.Do(func() { close(f.entered) })
+	<-f.release
+	return 10, nil
+}
+
+func (f *blockingParamsProvider) LeiosQuorumThreshold(uint64) (
 	*big.Rat,
 	error,
 ) {
-	f.once.Do(func() { close(f.entered) })
-	<-f.release
-	return 10, big.NewRat(7, 10), nil
+	return big.NewRat(7, 10), nil
 }
 
-func (f *fakeParamsProvider) LeiosCommitteeParameters(uint64) (
-	uint16,
+func (f *fakeParamsProvider) LeiosCommitteeSize(uint64) (uint16, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return 0, f.err
+	}
+	return f.committeeSize, nil
+}
+
+func (f *fakeParamsProvider) LeiosQuorumThreshold(epoch uint64) (
 	*big.Rat,
 	error,
 ) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.err != nil {
-		return 0, nil, f.err
+		return nil, f.err
 	}
-	return f.committeeSize, f.tau, nil
+	tau := f.tau
+	found := false
+	var foundEpoch uint64
+	for rowEpoch, rowTau := range f.tauByEpoch {
+		if rowEpoch <= epoch && (!found || rowEpoch > foundEpoch) {
+			found = true
+			foundEpoch = rowEpoch
+			tau = rowTau
+		}
+	}
+	return tau, nil
+}
+
+// setTauForEpoch stores a parameter row for epoch, as an epoch boundary
+// that enacts a threshold change does.
+func (f *fakeParamsProvider) setTauForEpoch(epoch uint64, tau *big.Rat) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.tauByEpoch == nil {
+		f.tauByEpoch = make(map[uint64]*big.Rat)
+	}
+	f.tauByEpoch[epoch] = tau
 }
 
 // managerFixture wires a VoteManager against fake providers. The default

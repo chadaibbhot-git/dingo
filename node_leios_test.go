@@ -115,12 +115,15 @@ func (p startupLeiosSlotProvider) CurrentOrTipSlot() uint64 {
 
 type startupLeiosParamsProvider struct{}
 
-func (startupLeiosParamsProvider) LeiosCommitteeParameters(uint64) (
-	uint16,
+func (startupLeiosParamsProvider) LeiosCommitteeSize(uint64) (uint16, error) {
+	return 900, nil
+}
+
+func (startupLeiosParamsProvider) LeiosQuorumThreshold(uint64) (
 	*big.Rat,
 	error,
 ) {
-	return 900, big.NewRat(3, 4), nil
+	return big.NewRat(3, 4), nil
 }
 
 type startupLeiosKeyProvider struct{}
@@ -182,12 +185,18 @@ func (p *startupLeiosReplayProvider) GetStakeDistribution(
 	return map[string]uint64{p.poolHash: 100}, 100, nil
 }
 
-func (p *startupLeiosReplayProvider) LeiosCommitteeParameters(uint64) (
+func (p *startupLeiosReplayProvider) LeiosCommitteeSize(uint64) (
 	uint16,
+	error,
+) {
+	return 1, nil
+}
+
+func (p *startupLeiosReplayProvider) LeiosQuorumThreshold(uint64) (
 	*big.Rat,
 	error,
 ) {
-	return 1, big.NewRat(3, 4), nil
+	return big.NewRat(3, 4), nil
 }
 
 func (*startupLeiosReplayProvider) CurrentOrTipSlot() uint64 {
@@ -338,6 +347,12 @@ func TestLeiosDijkstraPParamsFallbackUsesFirstEraRow(t *testing.T) {
 	assert.Equal(t, uint16(17), pp.LeiosCommitteeSize)
 
 	pp, err = leiosDijkstraPParamsForEpoch(db, 23, txn)
+	require.NoError(t, err)
+	assert.Equal(t, uint16(23), pp.LeiosCommitteeSize)
+
+	// An epoch past the last stored row, such as one the ledger has not
+	// reached, resolves to the latest known parameters rather than failing.
+	pp, err = leiosDijkstraPParamsForEpoch(db, 30, txn)
 	require.NoError(t, err)
 	assert.Equal(t, uint16(23), pp.LeiosCommitteeSize)
 }

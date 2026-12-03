@@ -305,12 +305,19 @@ type SlotTimeProvider interface {
 	SlotToTime(slot uint64) (time.Time, error)
 }
 
-// CommitteeParamsProvider supplies the committee size and quorum threshold
-// captured by the mark snapshot used for the requested epoch.
+// CommitteeParamsProvider supplies the Leios committee parameters. As in the
+// Haskell node's Dijkstra forecast, the committee is seated from the stake
+// snapshot with the committee size of the snapshot epoch's parameters, while
+// the quorum threshold a certificate must meet is the one in the protocol
+// parameters in force in the certificate's own epoch.
 type CommitteeParamsProvider interface {
-	LeiosCommitteeParameters(
-		snapshotEpoch uint64,
-	) (committeeSize uint16, tau *big.Rat, err error)
+	// LeiosCommitteeSize returns the committee size of the protocol
+	// parameters captured for snapshotEpoch.
+	LeiosCommitteeSize(snapshotEpoch uint64) (committeeSize uint16, err error)
+	// LeiosQuorumThreshold returns the quorum stake threshold of the
+	// protocol parameters in force in epoch. For an epoch the ledger has
+	// not reached yet, it returns the latest known value.
+	LeiosQuorumThreshold(epoch uint64) (tau *big.Rat, err error)
 }
 
 // VotingParamsProvider supplies the wall-clock voting periods captured by the
@@ -518,6 +525,11 @@ type epochEntry struct {
 	committee   *Committee
 	tau         *big.Rat
 	onChainKeys map[string]*bls12381.G2Affine
+	// tauProvisional marks a tau resolved before the ledger reached the
+	// entry's epoch. The parameters in force in that epoch are only fixed
+	// at its boundary, so the tau is resolved again once the ledger gets
+	// there (see committeeAndParamsForEpoch).
+	tauProvisional bool
 }
 
 // committeeComputation is one epoch's in-flight committee computation. Waiters park
@@ -1574,6 +1586,72 @@ func (m *VoteManager) ValidateDijkstraCertificate(
 func (m *VoteManager) committeeAndParamsForEpoch(
 	epoch uint64,
 ) (*epochEntry, error) {
+	entry, err := m.memoizedCommitteeEntry(epoch)
+	if err != nil || entry == nil || !entry.tauProvisional {
+		return entry, err
+	}
+	if epoch > m.epochProvider.CurrentEpoch() {
+		return entry, nil
+	}
+	return m.finalizeEntryTau(epoch, entry)
+}
+
+// finalizeEntryTau resolves the quorum threshold of an entry whose tau was
+// resolved before the ledger reached its epoch, now that the epoch's
+// parameters are fixed, and replaces the memoized entry with the result. The
+// committee and keys are reused; only the tau lookup runs again. A lookup
+// failure is returned rather than falling back to the provisional value,
+// which may belong to a different parameter set.
+func (m *VoteManager) finalizeEntryTau(
+	epoch uint64,
+	entry *epochEntry,
+) (*epochEntry, error) {
+	tau, err := m.quorumThresholdForEpoch(epoch)
+	if err != nil {
+		return nil, err
+	}
+	finalized := &epochEntry{
+		committee:   entry.committee,
+		tau:         tau,
+		onChainKeys: entry.onChainKeys,
+	}
+	m.mu.Lock()
+	// Only replace the entry this call started from: a rollback may have
+	// cleared the memo, or another caller may already have finalized it.
+	if m.committees[epoch] == entry {
+		m.committees[epoch] = finalized
+	}
+	m.mu.Unlock()
+	return finalized, nil
+}
+
+// quorumThresholdForEpoch returns the quorum threshold of the protocol
+// parameters in force in epoch. Its range is checked where it is applied
+// (MeetsStakeQuorum).
+func (m *VoteManager) quorumThresholdForEpoch(epoch uint64) (*big.Rat, error) {
+	tau, err := m.paramsProvider.LeiosQuorumThreshold(epoch)
+	if err != nil {
+		return nil, fmt.Errorf(
+			"leios quorum threshold for epoch %d: %w",
+			epoch,
+			err,
+		)
+	}
+	if tau == nil {
+		return nil, fmt.Errorf(
+			"leios quorum threshold for epoch %d: %w",
+			epoch,
+			ErrInvalidQuorumStakeThreshold,
+		)
+	}
+	return new(big.Rat).Set(tau), nil
+}
+
+// memoizedCommitteeEntry is committeeAndParamsForEpoch without the
+// provisional-tau refresh.
+func (m *VoteManager) memoizedCommitteeEntry(
+	epoch uint64,
+) (*epochEntry, error) {
 	m.mu.Lock()
 	if entry, ok := m.committees[epoch]; ok {
 		m.mu.Unlock()
@@ -1689,14 +1767,19 @@ func (m *VoteManager) computeCommitteeEntry(
 	epoch uint64,
 ) (*epochEntry, uint64, error) {
 	snapshotEpoch := m.committeeSnapshotEpoch(epoch)
-	committeeSize, tau, err := m.paramsProvider.LeiosCommitteeParameters(
-		snapshotEpoch,
-	)
+	committeeSize, err := m.paramsProvider.LeiosCommitteeSize(snapshotEpoch)
 	if err != nil {
 		return nil, snapshotEpoch, fmt.Errorf(
 			"leios committee parameters: %w",
 			err,
 		)
+	}
+	// Read before the threshold: if the ledger crosses into epoch while the
+	// lookup runs, the entry is conservatively left provisional.
+	tauProvisional := epoch > m.epochProvider.CurrentEpoch()
+	tau, err := m.quorumThresholdForEpoch(epoch)
+	if err != nil {
+		return nil, snapshotEpoch, err
 	}
 	poolStakes, totalActiveStake, err := m.stakeProvider.GetStakeDistribution(
 		snapshotEpoch,
@@ -1747,9 +1830,10 @@ func (m *VoteManager) computeCommitteeEntry(
 		return nil, snapshotEpoch, err
 	}
 	return &epochEntry{
-		committee:   committee,
-		tau:         tau,
-		onChainKeys: onChainKeys,
+		committee:      committee,
+		tau:            tau,
+		onChainKeys:    onChainKeys,
+		tauProvisional: tauProvisional,
 	}, snapshotEpoch, nil
 }
 
