@@ -52,20 +52,22 @@ var negG2Gen = func() bls12381.G2Affine {
 
 // prototypeRbHashCborHeader is the CBOR byte-string header for a 32-byte
 // payload: major type 2 with a one-byte length (0x58) followed by the length
-// itself (0x20). Equivalent to cbor.Encode of the hash, but the length is
-// fixed here, so the header is a constant and the encoding cannot fail.
+// itself (0x20). Only the CBOR-framed certificate message uses it.
 const prototypeRbHashCborHeader = "\x58\x20"
 
-// PrototypeVoteMessageBytes returns the current prototype's signed message:
-// the hash of the ranking block that announced the endorser block, encoded
-// as a CBOR byte string.
-//
-// The reference signs the RbHash SignableRepresentation, which is
-// toStrictByteString (encodeRbHash h) == CBOR.encodeBytes of the hash, so
-// the signed preimage is the 34-byte CBOR encoding rather than the bare
-// 32 hash bytes. Signing the bare hash hashes a different preimage to the
-// curve and every pairing check fails, even with a correct key.
+// PrototypeVoteMessageBytes returns the message a vote signs on the current
+// Musashi chain: the bare 32 bytes of the hash of the ranking block that
+// announced the endorser block, with no CBOR framing. Dijkstra certificates
+// aggregate these signatures, so they cover the same bytes.
 func PrototypeVoteMessageBytes(announcingRbHash lcommon.Blake2b256) []byte {
+	return announcingRbHash.Bytes()
+}
+
+// prototypeCborVoteMessageBytes returns the 34-byte CBOR byte-string encoding
+// of the ranking block hash, the reference's RbHash SignableRepresentation.
+func prototypeCborVoteMessageBytes(
+	announcingRbHash lcommon.Blake2b256,
+) []byte {
 	msg := make(
 		[]byte,
 		0,
@@ -77,18 +79,15 @@ func PrototypeVoteMessageBytes(announcingRbHash lcommon.Blake2b256) []byte {
 
 // PrototypeCertificateMessages returns the messages a prototype certificate's
 // aggregate signature may cover for the ranking block that announced the
-// endorser block: the CBOR byte-string encoding that PrototypeVoteMessageBytes
-// returns, then the bare 32-byte hash. The Musashi chain's early epochs
-// certify the bare hash, while the CBOR encoding is the reference's
-// SignableRepresentation for RbHash, so a node replaying the chain from
-// genesis must accept both. Either way the signature covers the same ranking
-// block hash.
+// endorser block: the bare 32-byte hash that PrototypeVoteMessageBytes
+// returns, then its CBOR byte-string encoding. Either way the signature
+// covers the same ranking block hash.
 func PrototypeCertificateMessages(
 	announcingRbHash lcommon.Blake2b256,
 ) [][]byte {
 	return [][]byte{
 		PrototypeVoteMessageBytes(announcingRbHash),
-		announcingRbHash.Bytes(),
+		prototypeCborVoteMessageBytes(announcingRbHash),
 	}
 }
 

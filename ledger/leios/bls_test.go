@@ -53,15 +53,23 @@ func TestVoteMessageBytes(t *testing.T) {
 	assert.Equal(t, ebHash.Bytes(), msg[8:])
 }
 
-// TestPrototypeVoteMessageBytesIsCborByteString pins the signed preimage to
-// the reference's SignableRepresentation for RbHash, which is the CBOR
-// byte-string encoding of the 32-byte hash (0x58 0x20 followed by the hash)
-// rather than the bare hash.
-func TestPrototypeVoteMessageBytesIsCborByteString(t *testing.T) {
+// TestPrototypeVoteMessageBytesIsRawHash pins the signed preimage of a vote
+// on the current Musashi chain to the bare 32 hash bytes of the announcing
+// ranking block, with no CBOR framing.
+func TestPrototypeVoteMessageBytesIsRawHash(t *testing.T) {
 	t.Parallel()
 
 	rbHash := lcommon.NewBlake2b256([]byte("announcing-rb"))
-	msg := PrototypeVoteMessageBytes(rbHash)
+	require.Equal(t, rbHash.Bytes(), PrototypeVoteMessageBytes(rbHash))
+}
+
+// TestPrototypeCborVoteMessageBytesIsCborByteString pins the CBOR-framed
+// certificate message: 0x58 0x20 followed by the hash.
+func TestPrototypeCborVoteMessageBytesIsCborByteString(t *testing.T) {
+	t.Parallel()
+
+	rbHash := lcommon.NewBlake2b256([]byte("announcing-rb"))
+	msg := prototypeCborVoteMessageBytes(rbHash)
 	require.Len(t, msg, 34)
 	assert.Equal(t, []byte{0x58, 0x20}, msg[:2])
 	assert.Equal(t, rbHash.Bytes(), msg[2:])
@@ -87,9 +95,8 @@ func TestPrototypeVoteMusashiVector(t *testing.T) {
 	require.NoError(t, err)
 	var rbHash lcommon.Blake2b256
 	copy(rbHash[:], rbHashBytes)
-	msg := PrototypeVoteMessageBytes(rbHash)
-	// The reference signs the CBOR byte-string encoding of the hash, not the
-	// bare hash bytes.
+	msg := prototypeCborVoteMessageBytes(rbHash)
+	// This vector signs the CBOR byte-string encoding of the hash.
 	assert.Equal(t, append([]byte{0x58, 0x20}, rbHashBytes...), msg)
 
 	key := testSigningKey(t, 42)

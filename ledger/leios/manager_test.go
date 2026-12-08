@@ -2855,7 +2855,7 @@ func TestVoteManagerAcceptsCertificateOverBareOrCborRankingBlockHash(
 		return aggregate
 	}
 	bareSignature := certify(rbHash.Bytes())
-	cborSignature := certify(PrototypeVoteMessageBytes(rbHash))
+	cborSignature := certify(prototypeCborVoteMessageBytes(rbHash))
 
 	for name, signature := range map[string][]byte{
 		"bare": bareSignature,
@@ -2878,7 +2878,7 @@ func TestVoteManagerAcceptsCertificateOverBareOrCborRankingBlockHash(
 		5,
 		signers,
 		bareSignature,
-		PrototypeVoteMessageBytes(rbHash),
+		prototypeCborVoteMessageBytes(rbHash),
 	), ErrInvalidCertificate)
 	err := fixture.mgr.ValidateDijkstraCertificate(5, signers, bareSignature)
 	require.Error(t, err)

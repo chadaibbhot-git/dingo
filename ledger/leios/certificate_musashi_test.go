@@ -160,7 +160,7 @@ func TestValidateDijkstraCertificateMusashiVector(t *testing.T) {
 			8,
 			signers,
 			signature,
-			PrototypeVoteMessageBytes(hash),
+			musashiEpoch8VoteMessage(hash),
 		), "certificate for announcing block %s", cert.announcingRbHash)
 	}
 
@@ -171,7 +171,7 @@ func TestValidateDijkstraCertificateMusashiVector(t *testing.T) {
 		8,
 		signers,
 		signature,
-		PrototypeVoteMessageBytes(firstHash),
+		musashiEpoch8VoteMessage(firstHash),
 	), ErrInvalidCertificate)
 }
 
@@ -187,6 +187,12 @@ func TestValidateDijkstraCertificateMusashiVectorRejectsMissingSignerKey(
 		8,
 		signers,
 		signature,
-		PrototypeVoteMessageBytes(hash),
+		musashiEpoch8VoteMessage(hash),
 	), ErrInvalidCertificate)
+}
+
+// musashiEpoch8VoteMessage is what votes signed on the chain these
+// certificates come from: the CBOR byte string of the announcing hash.
+func musashiEpoch8VoteMessage(hash lcommon.Blake2b256) []byte {
+	return append([]byte{0x58, 0x20}, hash.Bytes()...)
 }
