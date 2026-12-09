@@ -101,7 +101,7 @@ func TestLeiosKeyRegistrationEpochRollsBackWithThePoolRecord(t *testing.T) {
 	require.NotNil(t, state.Future)
 	require.Equal(t, repeatedBytes(96, 0x68), state.Future.LeiosKeyPublic)
 	require.NotNil(t, state.Future.LeiosKeyRegistrationEpoch)
-	require.Equal(t, uint64(3), *state.Future.LeiosKeyRegistrationEpoch)
+	require.Equal(t, uint64(4), *state.Future.LeiosKeyRegistrationEpoch)
 
 	fxRollback(t, ls, ocommon.Point(registered))
 
