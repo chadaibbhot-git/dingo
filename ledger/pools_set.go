@@ -265,9 +265,9 @@ func (ls *LedgerState) stagePoolCertificate(
 // registered pool's new parameters are adopted at the next boundary against
 // the key in effect, never against parameters still waiting: the same key and
 // possession proof keep its epoch, unknown included, and any other key is
-// registered in the epoch after the transaction's. The epoch stays unset when
-// the epoch history does not cover effective, the slot the transaction
-// executed in.
+// registered two epochs after the transaction's, as POOLUPDATE stamps it.
+// The epoch stays unset when the epoch history does not cover effective, the
+// slot the transaction executed in.
 func (ls *LedgerState) stampLeiosKeyRegistration(
 	txn ledgerdb.Txn,
 	reg *models.PoolRegistration,
@@ -302,7 +302,10 @@ func (ls *LedgerState) stampLeiosKeyRegistration(
 	}
 	epoch := current.EpochId
 	if prev != nil {
-		epoch++
+		// POOLUPDATE adopts the new parameters after SNAP at the next
+		// boundary and dates the key from the epoch after that one, the
+		// first whose mark snapshot holds it.
+		epoch += 2
 	}
 	reg.LeiosKeyRegistrationEpoch = &epoch
 	return nil

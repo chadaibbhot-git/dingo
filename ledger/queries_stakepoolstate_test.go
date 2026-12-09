@@ -477,7 +477,9 @@ func seedStakePoolBlsRegistration(
 // keys through the certificate write path and reads the registered-in epoch
 // back through the query. A key registered by a first registration is
 // registered in the transaction's epoch; a same-key re-registration keeps it;
-// a rotated key takes the epoch after the re-registration's.
+// a rotated key takes the epoch two after the re-registration's, the first
+// whose mark snapshot holds it, because POOLUPDATE adopts it after SNAP and
+// dates it from the epoch after the boundary.
 func TestQueryStakePoolState_BlsKeyRegisteredInFollowsLedgerRules(t *testing.T) {
 	t.Parallel()
 	ls := newStakePoolStateLedger(t)
@@ -503,7 +505,7 @@ func TestQueryStakePoolState_BlsKeyRegisteredInFollowsLedgerRules(t *testing.T) 
 	for _, c := range []struct {
 		pool []byte
 		want uint64
-	}{{kept, 1}, {rotated, 3}, {fresh, 2}} {
+	}{{kept, 1}, {rotated, 4}, {fresh, 2}} {
 		entry := got[gledger.PoolId(c.pool)]
 		require.NotNil(t, entry.BlsKey, "pool %x", c.pool)
 		require.Equal(t, c.want, entry.BlsKey.RegisteredIn, "pool %x", c.pool)

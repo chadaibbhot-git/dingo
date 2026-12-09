@@ -48,11 +48,12 @@ func poolRegistrationSnapshotWindow(
 	evt event.EpochTransitionEvent,
 	previousEpochStartSlot uint64,
 ) (uint64, uint64) {
-	if evt.ProtocolVersion >= lcommon.ProtocolVersionDijkstra {
-		// Dijkstra promotes pool parameters before SNAP, so the new epoch's
-		// boundary window represents the registration state being captured.
-		return evt.BoundarySlot, evt.NewEpoch
-	}
+	// Every era freezes the parameters in effect during the ending epoch.
+	// Dijkstra's EPOCH rule adopts the future parameters of pools that stay
+	// registered in POOLUPDATE, after SNAP; only the pools retiring at the
+	// boundary adopt theirs in POOLREAP, before SNAP, and those leave the
+	// mark snapshot. A re-registration submitted during the ending epoch is
+	// therefore still pending when SNAP runs.
 	return previousEpochStartSlot, evt.PreviousEpoch
 }
 

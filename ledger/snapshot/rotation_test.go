@@ -568,7 +568,11 @@ func TestRotateSnapshotsPreservesCapturedLeiosKeyAcrossPoolRotation(
 	require.Equal(t, uint64(7), *stored.LeiosKeyRegistrationEpoch)
 }
 
-func TestLeiosKeySnapshotUsesEraSpecificPoolRegistrationWindow(
+// TestLeiosKeySnapshotDefersReRegistrationPastSnap freezes, in every era, the
+// Leios key in effect during the ending epoch: a re-registration submitted in
+// that epoch is adopted after SNAP (Dijkstra POOLUPDATE), so the mark snapshot
+// taken at the boundary still holds the previous key.
+func TestLeiosKeySnapshotDefersReRegistrationPastSnap(
 	t *testing.T,
 ) {
 	t.Parallel()
@@ -589,9 +593,9 @@ func TestLeiosKeySnapshotUsesEraSpecificPoolRegistrationWindow(
 		{
 			name:            "Dijkstra",
 			protocolVersion: lcommon.ProtocolVersionDijkstra,
-			wantPublic:      0x52,
-			wantProof:       0x62,
-			wantEpoch:       8,
+			wantPublic:      0x51,
+			wantProof:       0x61,
+			wantEpoch:       7,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
