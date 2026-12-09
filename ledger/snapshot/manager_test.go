@@ -487,11 +487,12 @@ func TestHandleEpochTransitionPersistsRewardStateInputs(t *testing.T) {
 			margin:          "1/100",
 		},
 		{
+			// POOLUPDATE adopts the re-registration after SNAP.
 			name:            "Dijkstra",
 			protocolVersion: lcommon.ProtocolVersionDijkstra,
-			pledge:          2_000_000,
-			cost:            500_000_000,
-			margin:          "1/10",
+			pledge:          1_000_000,
+			cost:            340_000_000,
+			margin:          "1/100",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
