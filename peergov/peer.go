@@ -95,6 +95,14 @@ type Peer struct {
 	Connection         *PeerConnection
 	Address            string
 	NormalizedAddress  string // Cached normalized form of Address for deduplication
+	// ResolvedAddress is the IP:port, in connection manager form, that the
+	// hostname of a topology peer resolved to for its most recent dial
+	// attempt. It lets an inbound connection from exactly that transport
+	// address be attributed to the topology peer while NormalizedAddress is
+	// still the hostname (the name did not resolve when the topology was
+	// loaded) or an earlier IP. It is refreshed on every dial and is not a
+	// deduplication key. Empty for IP-literal and non-topology peers.
+	ResolvedAddress string
 	// Performance metrics (used by the peer scoring system)
 	BlockFetchLatencyMs   float64 // Average block fetch latency in ms (EMA)
 	BlockFetchSuccessRate float64 // Average block fetch success rate 0..1 (EMA)

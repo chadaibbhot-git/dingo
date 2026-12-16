@@ -388,6 +388,12 @@ func (p *PeerGovernor) createOutboundConnection(
 		default:
 		}
 
+		// An inbound-only entry from the address this topology peer's
+		// hostname last resolved to is this peer's connection.
+		if p.adoptResolvedInbound(reconnectPeer) {
+			continue
+		}
+
 		// Check if peer still exists and is not denied
 		p.mu.Lock()
 		peerIdx := p.peerIndexByAddress(peer.NormalizedAddress)
@@ -446,6 +452,14 @@ func (p *PeerGovernor) createOutboundConnection(
 			return
 		}
 		currentPeerConnKnown := p.peers[peerIdx].Connection != nil
+		// A hostname peer's inbound arrives from the address its name
+		// resolves to, not from NormalizedAddress.
+		resolvedInbound := ""
+		if resolved := currentPeer.ResolvedAddress; resolved != "" &&
+			resolved != peer.NormalizedAddress &&
+			p.resolvedInboundClaimableLocked(resolved) {
+			resolvedInbound = resolved
+		}
 		// A worker already waiting when the peer was demoted must not dial
 		// before the demotion ends.
 		demotedFor := time.Until(currentPeer.ChainsyncDemotedUntil)
@@ -468,7 +482,9 @@ func (p *PeerGovernor) createOutboundConnection(
 		// Once the inbound side has finished negotiating, only a client-capable
 		// duplex connection should suppress the outbound dial.
 		if !currentPeerConnKnown && p.config.ConnManager != nil &&
-			p.config.ConnManager.HasInboundPeerAddress(peer.NormalizedAddress) {
+			(p.config.ConnManager.HasInboundPeerAddress(peer.NormalizedAddress) ||
+				(resolvedInbound != "" &&
+					p.config.ConnManager.HasInboundPeerAddress(resolvedInbound))) {
 			p.config.Logger.Info(
 				"outbound: inbound from same peer address exists before negotiation completes, waiting",
 				"address",
@@ -501,6 +517,19 @@ func (p *PeerGovernor) createOutboundConnection(
 			dialTarget, err = p.resolveLedgerDialTarget(p.ctx, peer)
 		} else {
 			dialTarget = p.resolveDialAddress(p.ctx, peer.Address)
+			// A topology peer's identity follows its hostname's current
+			// resolution, so an inbound from that address is matched to it.
+			p.mu.Lock()
+			if idx := p.peerIndexByAddress(peer.NormalizedAddress); idx != -1 &&
+				p.peers[idx] == reconnectPeer {
+				p.recordTopologyDialTargetLocked(reconnectPeer, dialTarget)
+			}
+			p.mu.Unlock()
+			// An inbound that arrived from the resolved address before the
+			// name resolved holds the 4-tuple this dial would use.
+			if p.adoptResolvedInbound(reconnectPeer) {
+				continue
+			}
 		}
 		var conn *ouroboros.Connection
 		if err == nil {
@@ -676,18 +705,27 @@ func (p *PeerGovernor) createOutboundConnection(
 		// occupies the TCP 4-tuple, don't count it as a peer failure.
 		// Loop back to the exact inbound peer-address check instead.
 		if isAddrInUseError(err) {
+			// The inbound holding the 4-tuple is keyed by the address
+			// actually dialed, which for a hostname peer is not
+			// NormalizedAddress.
+			dialedAddress := connmanager.NormalizePeerAddr(dialTarget)
 			p.mu.Lock()
 			peerIdx := p.peerIndexByAddress(peer.NormalizedAddress)
 			currentPeerConnKnown := false
+			dialedInboundClaimable := false
 			if peerIdx != -1 {
 				currentPeerConnKnown = p.peers[peerIdx].Connection != nil
+				dialedInboundClaimable = dialedAddress != peer.NormalizedAddress &&
+					p.peers[peerIdx].ResolvedAddress == dialedAddress &&
+					p.resolvedInboundClaimableLocked(dialedAddress)
 			}
 			p.mu.Unlock()
 			if !currentPeerConnKnown &&
 				p.config.ConnManager != nil &&
-				p.config.ConnManager.HasInboundPeerAddress(
+				(p.config.ConnManager.HasInboundPeerAddress(
 					peer.NormalizedAddress,
-				) {
+				) || (dialedInboundClaimable &&
+					p.config.ConnManager.HasInboundPeerAddress(dialedAddress))) {
 				p.config.Logger.Info(
 					"outbound: dial failed while exact inbound peer address is still negotiating, waiting",
 					"address",
@@ -1080,6 +1118,42 @@ func (p *PeerGovernor) attachOutboundConnLocked(
 	p.withholdDeniedUpstreamLocked(peer)
 	p.recordPeerStateChange(peer.State, PeerStateWarm)
 	peer.State = PeerStateWarm
+}
+
+// adoptResolvedInbound gives reserved, a topology peer whose dial worker is
+// running, the inbound-only connection from the address its hostname
+// resolved to (see adoptResolvedInboundLocked). It reports whether a
+// connection was adopted. It must NOT be called while holding p.mu.
+func (p *PeerGovernor) adoptResolvedInbound(reserved *Peer) bool {
+	p.mu.Lock()
+	idx := p.peerIndexByAddress(reserved.NormalizedAddress)
+	if idx == -1 || p.peers[idx] != reserved {
+		p.mu.Unlock()
+		return false
+	}
+	events, adopted := p.adoptResolvedInboundLocked(reserved)
+	address := reserved.Address
+	resolved := reserved.ResolvedAddress
+	p.mu.Unlock()
+	if !adopted {
+		return false
+	}
+	p.publishPendingEvents(events)
+	p.config.Logger.Info(
+		"outbound: adopted inbound connection from topology peer's resolved address",
+		"address", address,
+		"resolved_address", resolved,
+	)
+	return true
+}
+
+// resolvedInboundClaimableLocked reports whether an inbound connection from
+// address, a topology peer's resolved address, is either not yet held by a
+// peer entry or held by an inbound-only one the topology peer can adopt.
+// Must be called with p.mu held.
+func (p *PeerGovernor) resolvedInboundClaimableLocked(address string) bool {
+	holder := p.peerIndexByConnectionRemoteAddressLocked(address)
+	return holder == -1 || p.peers[holder].Source == PeerSourceInboundConn
 }
 
 func isLocalChainsyncRestart(e connmanager.ConnectionClosedEvent) bool {

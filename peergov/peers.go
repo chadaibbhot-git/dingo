@@ -20,10 +20,12 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/blinklabs-io/dingo/connmanager"
 	"github.com/blinklabs-io/dingo/event"
 	ouroboros "github.com/blinklabs-io/gouroboros"
 )
@@ -989,11 +991,20 @@ func addressHost(address string) string {
 // nodes can share a NAT gateway or proxy. An unmatched arrival therefore
 // receives a fresh PeerSourceInboundConn entry from the caller.
 //
+// A topology peer configured by hostname also matches on the exact IP:port
+// its name resolved to for its latest dial (ResolvedAddress). Its
+// NormalizedAddress stays the hostname when the name did not resolve at
+// topology load, and an IP resolved then goes stale when the peer's address
+// changes. A topology peer matched either way is preferred over a
+// non-topology entry with the same address.
+//
 // The second return value is the GroupID when the exact match is a topology
 // peer. Empty when the matched peer is not topology-sourced.
 func (p *PeerGovernor) resolveInboundIdentity(
 	remoteAddr, normalizedRemoteAddr string,
 ) (idx int, topologyGroupID string) {
+	exactIdx := -1
+	resolvedIdx := -1
 	for i, peer := range p.peers {
 		if peer == nil {
 			continue
@@ -1003,10 +1014,123 @@ func (p *PeerGovernor) resolveInboundIdentity(
 			if p.isTopologyPeer(peer.Source) {
 				return i, peer.GroupID
 			}
-			return i, ""
+			if exactIdx == -1 {
+				exactIdx = i
+			}
+			continue
+		}
+		if resolvedIdx == -1 && peer.ResolvedAddress != "" &&
+			peer.ResolvedAddress == normalizedRemoteAddr &&
+			p.isTopologyPeer(peer.Source) {
+			resolvedIdx = i
 		}
 	}
-	return -1, ""
+	if resolvedIdx != -1 {
+		return resolvedIdx, p.peers[resolvedIdx].GroupID
+	}
+	return exactIdx, ""
+}
+
+// recordTopologyDialTargetLocked records the IP:port a topology peer's
+// hostname resolved to for this dial attempt. A failed resolution, which
+// leaves the hostname as the dial target, keeps the previous record. Must be
+// called with p.mu held.
+func (p *PeerGovernor) recordTopologyDialTargetLocked(
+	peer *Peer,
+	dialTarget string,
+) {
+	if peer == nil || !p.isTopologyPeer(peer.Source) {
+		return
+	}
+	host, _, err := net.SplitHostPort(peer.Address)
+	if err != nil {
+		return
+	}
+	if _, _, ok := parseIPLiteral(host); ok {
+		// An IP-literal peer is identified by its address.
+		return
+	}
+	targetHost, _, err := net.SplitHostPort(dialTarget)
+	if err != nil {
+		return
+	}
+	if _, _, ok := parseIPLiteral(targetHost); !ok {
+		return
+	}
+	peer.ResolvedAddress = connmanager.NormalizePeerAddr(dialTarget)
+}
+
+// adoptResolvedInboundLocked moves the connection of an inbound-only peer
+// entry onto the topology peer whose hostname resolved to that entry's exact
+// transport address. The entry was created when the inbound arrived before
+// the topology peer's name resolved; the topology peer cannot dial the same
+// address (with listen-port reuse the 4-tuple is taken) and the inbound-only
+// entry is not a chain selection source. The inbound-only entry is removed.
+// It returns the chain selection events to publish once p.mu is released and
+// whether a connection was adopted. Must be called with p.mu held.
+func (p *PeerGovernor) adoptResolvedInboundLocked(
+	topologyPeer *Peer,
+) ([]pendingEvent, bool) {
+	if topologyPeer == nil || topologyPeer.ResolvedAddress == "" ||
+		topologyPeer.Connection != nil ||
+		!p.isTopologyPeer(topologyPeer.Source) {
+		return nil, false
+	}
+	inboundIdx := -1
+	for i, peer := range p.peers {
+		if peer == nil || peer == topologyPeer ||
+			peer.Source != PeerSourceInboundConn ||
+			peer.Connection == nil ||
+			peer.NormalizedAddress != topologyPeer.ResolvedAddress {
+			continue
+		}
+		inboundIdx = i
+		break
+	}
+	if inboundIdx == -1 {
+		return nil, false
+	}
+	inbound := p.peers[inboundIdx]
+	if p.config.ConnManager != nil &&
+		p.config.ConnManager.GetConnectionById(inbound.Connection.Id) == nil {
+		// Closed; its close event clears the inbound-only entry.
+		return nil, false
+	}
+	oldSource := inbound.Source
+	oldConn := clonePeerConnection(inbound.Connection)
+	p.peers = slices.Delete(p.peers, inboundIdx, inboundIdx+1)
+
+	now := time.Now()
+	topologyPeer.Connection = inbound.Connection
+	topologyPeer.InboundDuplex = inbound.InboundDuplex
+	topologyPeer.InboundConnectedAt = inbound.InboundConnectedAt
+	if inbound.EverConnected {
+		topologyPeer.EverConnected = true
+	}
+	if topologyPeer.InboundTopologyMatch == "" {
+		topologyPeer.InboundTopologyMatch = topologyPeer.GroupID
+	}
+	newState := max(inbound.State, PeerStateWarm)
+	p.recordPeerStateChange(topologyPeer.State, newState)
+	topologyPeer.State = newState
+	topologyPeer.LastActivity = now
+	p.withholdDeniedUpstreamLocked(topologyPeer)
+	// As on an inbound arrival from a topology peer: the connection proves
+	// the peer is reachable.
+	if !chainsyncDemoted(topologyPeer, now) {
+		topologyPeer.ReconnectDelay = 0
+		topologyPeer.ReconnectCount = 0
+		topologyPeer.OutboundShortLivedCount = 0
+	}
+	events := p.appendChainSelectionEventsLocked(
+		nil,
+		p.bootstrapExited,
+		oldSource,
+		oldConn,
+		topologyPeer,
+	)
+	p.updatePeerMetrics()
+	return events, true
 }
 
 func (p *PeerGovernor) peerIndexByConnId(connId ouroboros.ConnectionId) int {
